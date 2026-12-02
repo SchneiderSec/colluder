@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CircleStop, CopyPlus, Bell, BellOff, ChevronRight, Copy, Download, Ellipsis, Eraser, FileText, Pencil, RotateCcw, Search, Trash2, Archive, X } from "lucide-react";
-import { useApp, getState, cloneProbe, keyOf, markSeen, selectHit, patchProbe, saveRule, fetchRule, fetchTrigger, fetchReport, chatterOf, setTab, unreadFor, loadOlder, searchHits, exportUrl, deleteProbe, clearProbe, restoreProbe, PROBE_TABS, type AppState, type ProbeTab } from "@/store";
+import { useApp, getState, cloneProbe, keyOf, markSeen, selectHit, patchProbe, saveRule, fetchRule, fetchTrigger, fetchReport, chatterOf, setTab, unreadFor, loadOlder, searchHits, exportUrl, deleteProbe, restoreProbe, PROBE_TABS, type AppState, type ProbeTab } from "@/store";
 import { lastClearFor, probeState } from "@/lib/probeState";
 import { dnsSteps, mostSpecific } from "@/lib/dns";
 import { stageOf, stageShort } from "@/lib/stage";
@@ -16,8 +16,8 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
-import { Chip, ClaudeMark, LineForm, NewDot, NilDot, TechniqueMark, TypeChip } from "./bits";
-import { CardOnCrew, NameEditor, startRename, stopAnswering, useProbeSnap, useTabsView } from "./ProbeTabs";
+import { Chip, ClaudeMark, LineForm, NewDot, NilDot, TechniqueMark, TypeChip, useTick } from "./bits";
+import { askClear, CardOnCrew, NameEditor, startRename, stopAnswering, useProbeSnap, useTabsView } from "./ProbeTabs";
 import { HitDetail } from "./HitDetail";
 import { HttpRuleTab } from "./HttpRule";
 import { CrewMark } from "./Mark";
@@ -25,7 +25,7 @@ import { crewOf, lookOf, STRAY_LOOK } from "@/lib/crew";
 import { PayloadCopy, PayloadRows } from "./Composer";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/utils";
-import { shownId, tagged } from "@/lib/kit";
+import { shownId } from "@/lib/kit";
 import { hostedFile } from "@/lib/plant";
 import { useDisplay, type HitsHeight } from "@/lib/display";
 import { typingOrModal } from "@/lib/shortcuts";
@@ -68,17 +68,16 @@ function EditDialog({ p, open, onOpenChange }: { p: Probe; open: boolean; onOpen
   );
 }
 
-function Head({ s }: { s: AppState }) {
+function Head({ s, plant, plantLoading }: { s: AppState; plant?: Plant | null; plantLoading?: boolean }) {
   const [edit, setEdit] = useState(false);
   const [retire, setRetire] = useState(false);
   const [del, setDel] = useState(false);
-  const [clr, setClr] = useState(false);
   const [resetRule, setResetRule] = useState(true);
   // the trigger and note, open or folded, per probe for the session
   const [openNotes, setOpenNotes] = useState<Set<string>>(new Set());
   const notesOpen = !!s.sel && openNotes.has(s.sel);
   const setNotesOpen = (v: boolean) => setOpenNotes((o) => { const n = new Set(o); if (v) n.add(s.sel!); else n.delete(s.sel!); return n; });
-  const plantLine = usePlant(s.sel && s.sel !== UNTAGGED ? s.probes.get(s.sel) : undefined);
+  const plantLine = plant ?? null;
   const { names, editing, editingAt } = useProbeSnap(); // your name for the probe, from its tab or list row
   // two fixed rows: who the probe is and its actions on the first (one line, the target truncates),
   // what to paste on the second, so the header is the same height from probe to probe
@@ -88,8 +87,7 @@ function Head({ s }: { s: AppState }) {
       <div className={cls}>
         <span className="text-headline font-semibold">No tag</span>
         <span className="text-body text-smoke">Hits that carry no tag · <b className="font-semibold text-bone">{s.untagged?.hits ?? 0}</b> hits</span>
-        {!!s.untagged?.hits && <div className="ml-auto flex gap-1.5"><Button variant="quiet" onClick={() => setClr(true)}><Eraser />Clear hits…</Button></div>}
-        <ClearDialog tag={null} count={s.untagged?.hits ?? 0} open={clr} onOpenChange={setClr} />
+        {!!s.untagged?.hits && <div className="ml-auto flex gap-1.5"><Button variant="quiet" title="Hide these hits so the view starts clean (asks first; Undo and Restore bring them back) · x" onClick={() => askClear(UNTAGGED)}><Eraser />Clear hits…</Button></div>}
       </div>
     );
   }
@@ -129,15 +127,18 @@ function Head({ s }: { s: AppState }) {
       {!!p.muted && <BellOff aria-label="Discord alerts muted" className="size-3.5 flex-none text-ash" strokeWidth={1.5} />}
       <span className={cn("min-w-0 truncate text-body", p.target ? "text-smoke" : "text-ash")} title={[p.target, p.note && `Note: ${p.note}`].filter(Boolean).join("\n") || undefined}>{p.target ? <Ultra text={p.target} /> : "No target noted"}</span>
       <div className="ml-auto flex flex-none items-center gap-1.5">
-        <Button variant="quiet" title={`Markdown for a bug report: summary, ${p.triggerBytes ? "the triggering request, " : ""}timeline, sources, decoded exfil and the first web request`}
-          onClick={() => fetchReport(p.tag).then((md) => copy(md, `${p.tag} report`), fail)}><FileText />Copy report</Button>
+        {/* the everyday action up front (the report is in the menu); it asks first, since a stray click
+            here empties the probe */}
+        <Button variant="quiet" disabled={!p.hits} title={p.hits ? `Hide ${p.tag}'s ${plural(p.hits, "hit")} so it starts clean (asks first; Undo and Restore bring them back) · x` : "No hits to clear"}
+          onClick={() => askClear(p.tag)}><Eraser />Clear hits…</Button>
         <DropdownMenu>
-          <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={`More for ${p.tag}`} title="Edit, mute, clear, retire"><Ellipsis /></Button></DropdownMenuTrigger>
+          <DropdownMenuTrigger asChild><Button variant="ghost" size="icon" aria-label={`More for ${p.tag}`} title="Copy report, edit, mute, retire"><Ellipsis /></Button></DropdownMenuTrigger>
           <DropdownMenuContent>
             <DropdownMenuItem onSelect={() => setEdit(true)}><Pencil />Edit target, note, trigger…</DropdownMenuItem>
             {st !== "unplanted" && <DropdownMenuItem onSelect={() => void cloneProbe(p.tag)}><CopyPlus />Clone probe…</DropdownMenuItem>}
             {s.status?.discord.available && <DropdownMenuItem onSelect={mute}>{p.muted ? <><Bell />Unmute Discord alerts</> : <><BellOff />Mute Discord alerts</>}</DropdownMenuItem>}
-            {!!p.hits && <DropdownMenuItem onSelect={() => setClr(true)}><Eraser />Clear hits…</DropdownMenuItem>}
+            <DropdownMenuItem onSelect={() => fetchReport(p.tag).then((md) => copy(md, `${p.tag} report`), fail)}
+              title={`Markdown for a bug report: summary, ${p.triggerBytes ? "the triggering request, " : ""}timeline, sources, decoded exfil and the first web request`}><FileText />Copy report</DropdownMenuItem>
             {st !== "unplanted" && <DropdownMenuItem onSelect={() => (p.retiredAt ? patchProbe(p.tag, { retired: false }).then(() => toast(`Restored ${p.tag}`), fail) : setRetire(true))}>{p.retiredAt ? <><RotateCcw />Restore</> : <><Archive />Retire…</>}</DropdownMenuItem>}
             {canDelete && <><DropdownMenuSeparator /><DropdownMenuItem destructive onSelect={() => setDel(true)}><Trash2 />Delete…</DropdownMenuItem></>}
           </DropdownMenuContent>
@@ -147,8 +148,8 @@ function Head({ s }: { s: AppState }) {
     {/* the second row: the line to plant (when the saved answer has one), then the callbacks; the
         trigger and note, when there are any, at its end */}
     <div className="flex min-w-0 items-center gap-x-5 gap-y-1.5 pr-6 pb-3 pl-[60px] empty:hidden max-[820px]:flex-wrap max-[820px]:px-3.5">
-      {plantLine && <PlantLine p={p} line={plantLine} />}
-      <PayloadCopy tag={p.tag} brief={!!plantLine} />
+      {plantLine ? <PlantLine p={p} plant={plantLine} s={s} /> : plantLoading && <PlantSkeleton />}
+      <PayloadCopy tag={p.tag} brief={!!plantLine || !!plantLoading} />
       {(!!p.triggerBytes || !!p.note) && (
         <Button variant="ghost" size="sm" className="ml-auto flex-none text-smoke" aria-expanded={notesOpen} onClick={() => setNotesOpen(!notesOpen)}
           title={p.triggerBytes ? "The request that made the target call back, and your note" : "Your note on this probe"}>
@@ -175,7 +176,6 @@ function Head({ s }: { s: AppState }) {
         </AlertDialogContent>
       </AlertDialog>
       <EditDialog p={p} open={edit} onOpenChange={setEdit} />
-      <ClearDialog tag={p.tag} count={p.hits} retired={!!p.retiredAt} open={clr} onOpenChange={setClr} />
       <AlertDialog open={retire} onOpenChange={setRetire}>
         <AlertDialogContent className="max-w-[440px] border-rule bg-soot-1">
           <Button variant="ghost" size="icon-sm" aria-label="Close" className="absolute top-3 right-3 text-smoke" onClick={() => setRetire(false)}><X /></Button>
@@ -237,30 +237,110 @@ function TriggerAndNote({ p, onEdit }: { p: Probe; onEdit: () => void }) {
 // The line to put in the target, from the saved answer (a hosted file's stylesheet line, DOCTYPE line,
 // img tag…), so what to paste is in view without opening the Answer tab. The draft's own line is on
 // that tab; this one is what the edge serves now.
-function usePlant(p: Probe | undefined): [string, string] | null {
+type Plant = { text: string; kind: string; url: string; path: string };
+// one fetch per saved version: switching back to a probe shows its plant line at once, and a new
+// version (the rule was saved again) fetches afresh. null: the file has no line to plant.
+const plantCache = new Map<string, Plant | null>();
+function usePlant(p: Probe | undefined): { plant: Plant | null; loading: boolean } {
   const host = useApp((x) => x.status?.payload?.host);
   const v = p?.httpRule?.mode === "file" && !p.retiredAt ? p.httpRule.version : null;
-  const [line, setLine] = useState<[string, string] | null>(null);
+  const key = v != null && host && p ? `${p.tag}|${v}|${host}` : null;
+  const [, rerender] = useState(0);
+  const [failed, setFailed] = useState<string | null>(null);
   useEffect(() => {
-    setLine(null);
-    if (v == null || !host || !p) return;
+    if (!key || plantCache.has(key) || !p || !host) return;
     let live = true;
-    fetchRule(p.tag).then((r) => { if (live && r.active?.rule.mode === "file") setLine(hostedFile(r.active.rule, p.tag, host).plant); }, () => {});
+    fetchRule(p.tag).then((r) => {
+      let plant: Plant | null = null;
+      if (r.active?.rule.mode === "file") {
+        const f = hostedFile(r.active.rule, p.tag, host);
+        if (f.plant) {
+          const url = f.urls.find((u) => f.plant![0].includes(u)) ?? f.urls[0];
+          plant = { text: f.plant[0], kind: f.plant[1], url, path: new URL(url).pathname };
+        }
+      }
+      plantCache.set(key, plant);
+      if (live) rerender((n) => n + 1);
+    }, () => { if (live) setFailed(key); });
     return () => { live = false; };
-  }, [p?.tag, v, host]); // eslint-disable-line react-hooks/exhaustive-deps
-  return line;
+  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  // a hosted file is known before its line is: hold the line's place until it arrives
+  const loading = v != null && (!key || !plantCache.has(key)) && failed !== key;
+  return { plant: key ? plantCache.get(key) ?? null : null, loading };
 }
 
-function PlantLine({ p, line }: { p: Probe; line: [string, string] }) {
-  const host = useApp((x) => x.status?.payload?.host);
-  // display only: the payload host recedes to the tag (its id and domain are the same for every
-  // payload), so the line's shape and path stay in view; Copy and the tooltip carry it exactly
-  const shown = host ? line[0].split(tagged(p.tag, host)).join(`${p.tag}-…`) : line[0];
+// The plant line's shape while it loads (the label, the well, the caption under it), so the header
+// keeps its height and says something is coming instead of popping a row in a moment later.
+function PlantSkeleton() {
   return (
-    <span className="flex min-w-0 flex-1 items-center gap-2">
-      <span className="flex-none text-label text-ash" title={`What to put in the target: the ${line[1]} for the saved answer (v${p.httpRule?.version})`}>Plant</span>
-      <code className="min-w-0 truncate font-mono text-body text-bone" title={line[0]}>{shown}</code>
-      <Button variant="ghost" size="icon-sm" className="flex-none" aria-label={`Copy the ${line[1]}`} onClick={() => copy(line[0], line[1])}><Copy /></Button>
+    <span role="status" aria-label="Loading the plant line" className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1">
+      <span className="text-label text-smoke">Plant</span>
+      <span className="flex h-6 w-[min(100%,640px)] items-center rounded-[3px] border border-rule bg-well px-2">
+        <span className="h-2 w-full animate-skeleton rounded-full bg-rule/60" />
+      </span>
+      <span className="col-start-2 flex items-center pl-2 text-label">&#8203;<span className="h-1.5 w-[min(100%,280px)] animate-skeleton rounded-full bg-rule/60" /></span>
+    </span>
+  );
+}
+
+// a web hit's request path, without the query
+const pathOf = (i: Interaction) => /^[A-Z]{2,12} (\S+)/.exec(reqOf(i.summary))?.[1]?.split("?")[0] ?? null;
+// a hit that fetched the plant line's path and got the hosted file back
+const plantFetch = (i: Interaction, path: string) => (i.protocol === "http" || i.protocol === "https") && i.answerMode === "file" && pathOf(i) === path;
+
+// The plant line reads as code, not prose: the exact text on a Well (what you paste), with the tag
+// marked and the path bright, so its shape reads at a glance; the payload host's domain is what gives
+// way when the row is short (CSS cuts it, so a hand-selected copy is still exact). After it, what the
+// line does and whether it has: the target fetches the path, the saved answer serves it, the last fetch.
+function PlantLine({ p, plant, s }: { p: Probe; plant: Plant; s: AppState }) {
+  useTick(15000);
+  const at = plant.text.indexOf(plant.url);
+  const before = at === -1 ? plant.text : plant.text.slice(0, at);
+  const after = at === -1 ? "" : plant.text.slice(at + plant.url.length);
+  const u = /^([a-z]+:\/\/)([^/]+)(.*)$/i.exec(plant.url);
+  const host = u?.[2] ?? "";
+  const rest = host.toLowerCase().startsWith(p.tag.toLowerCase()) ? host.slice(p.tag.length) : null;
+  const dot = rest ? rest.indexOf(".") : -1;
+  // the fetches of the planted path among the hits loaded here (newest first)
+  const fetches = useMemo(() => {
+    const m = new Map<number, Interaction>();
+    for (const i of s.list) if (i.tag === p.tag && plantFetch(i, plant.path)) m.set(i.id, i);
+    for (const i of s.older[p.tag] ?? []) if (plantFetch(i, plant.path)) m.set(i.id, i);
+    return [...m.values()].sort(newestFirst);
+  }, [s.list, s.older, p.tag, plant.path]);
+  const loaded = useMemo(() => s.list.filter((i) => i.tag === p.tag).length + (s.older[p.tag]?.length ?? 0), [s.list, s.older, p.tag]);
+  const allLoaded = loaded >= p.hits;
+  const last = fetches[0];
+  const open = (i: Interaction) => { setTab("hits"); selectHit(i.id); };
+  return (
+    // two lines: the label and the line itself, then what it does under the line's first character
+    <span className="grid min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-2.5 gap-y-1">
+      <span className="text-label text-smoke" title={`What to put in the target: the ${plant.kind} for the saved answer (hosted file v${p.httpRule?.version}). Copy gives it exactly.`}>Plant</span>
+      <span className="flex h-6 max-w-full min-w-0 items-center justify-self-start rounded-[3px] border border-rule bg-well pr-px pl-2">
+        <code className="flex min-w-0 items-baseline overflow-hidden font-mono text-body whitespace-pre" title={plant.text} aria-label={`${plant.kind}: ${plant.text}`}>
+          <span className="flex-none text-smoke">{before}</span>
+          {u && rest !== null ? <>
+            <span className="flex-none text-smoke">{u[1]}</span>
+            <em className="flex-none bg-mark px-px text-bone not-italic">{host.slice(0, p.tag.length)}</em>
+            <span className="flex-none text-smoke">{dot === -1 ? rest : rest.slice(0, dot)}</span>
+            {dot !== -1 && <span className="min-w-[3ch] truncate text-smoke">{rest.slice(dot)}</span>}
+            <span className="flex-none font-[650] text-bone">{u[3]}</span>
+          </> : <span className="min-w-0 truncate text-bone">{at === -1 ? "" : plant.url}</span>}
+          <span className="flex-none text-smoke">{after}</span>
+        </code>
+        <Button variant="ghost" size="icon-sm" className="ml-1 flex-none" aria-label={`Copy the ${plant.kind}`} title={`Copy the ${plant.kind}`} onClick={() => copy(plant.text, plant.kind)}><Copy /></Button>
+      </span>
+      <span className="col-start-2 flex min-w-0 items-baseline gap-1.5 overflow-hidden pl-2 text-label whitespace-nowrap text-ash">
+        <span>→ fetches <span className="font-mono text-smoke">{plant.path}</span></span>
+        <span>→</span>
+        <button type="button" className="cursor-pointer text-smoke underline decoration-rule underline-offset-2 hover:text-bone" title="Open the saved answer on the Answer tab" onClick={() => setTab("http")}>Hosted file v{p.httpRule?.version}</button>
+        {last ? <>
+          <span>·</span>
+          <button type="button" className="cursor-pointer text-smoke underline decoration-rule underline-offset-2 hover:text-bone" title={`Open #${last.id}, the latest fetch of ${plant.path} (${exact(last.timestamp).split("\n")[0]})`} onClick={() => open(last)}>
+            {allLoaded ? `fetched ${fetches.length}×, last ${ago(Date.now() - isoMs(last.timestamp))}` : `last fetched ${ago(Date.now() - isoMs(last.timestamp))}`}
+          </button>
+        </> : allLoaded && <><span>·</span><span>not fetched yet</span></>}
+      </span>
     </span>
   );
 }
@@ -328,10 +408,11 @@ function TimeCell({ ts }: { ts: string }) {
 // the Request cell in two parts: what arrived, then what the edge did with it right after. When the
 // cell runs out of room the request gives way first (the details shrink at a fifth of its rate), so a
 // long URL never pushes the outcome out of view.
-function Split({ left, right }: { left: React.ReactNode; right?: React.ReactNode }) {
+function Split({ left, right, keep = 10, mono }: { left: React.ReactNode; right?: React.ReactNode; keep?: number; mono?: boolean }) {
   return (
     <span className="flex min-w-0 items-baseline gap-3">
-      <span className="min-w-[10ch] flex-[0_1_auto] truncate">{left}</span>
+      {/* the kept width is counted in the request line's own mono characters */}
+      <span className={cn("flex-[0_1_auto] truncate", mono && "font-mono")} style={{ minWidth: `calc(${keep}ch + 2px)` }}>{left}</span>
       {right && <span className="flex min-w-0 flex-[0_0.2_auto] items-baseline gap-2 overflow-hidden text-label whitespace-nowrap">{right}</span>}
     </span>
   );
@@ -348,7 +429,7 @@ const plainDns = (i: Interaction) => {
 // the labels before the payload id, for naming a longer lookup compactly
 const labelsOf = (fullId: string) => fullId.split(".").slice(0, -3).join(".") || fullId;
 
-function HitRow({ i, open, sel, arrived, child, chatter, inProbe, step, self, stop, after, onClick }: { i: Interaction; open: number; sel: boolean; arrived: boolean; child?: boolean; chatter?: string; inProbe?: boolean; step?: string; self?: "box" | "mine"; stop?: boolean; after?: { id: number; ms: number }; onClick: () => void }) {
+function HitRow({ i, open, sel, arrived, child, chatter, inProbe, step, self, stop, after, plant, onClick }: { i: Interaction; open: number; sel: boolean; arrived: boolean; child?: boolean; chatter?: string; inProbe?: boolean; step?: string; self?: "box" | "mine"; stop?: boolean; after?: { id: number; ms: number }; plant?: string; onClick: () => void }) {
   const isNew = i.id > open && !chatter && !step;
   const quiet = !!chatter || !!step;
   const web = i.protocol === "http" || i.protocol === "https";
@@ -367,10 +448,15 @@ function HitRow({ i, open, sel, arrived, child, chatter, inProbe, step, self, st
       </Td>
       <Td sel={sel} last>
         <Split
+          // a short request line stays whole (up to 24 characters); the User-Agent gives way first
+          mono={web}
+          keep={web ? Math.max(10, Math.min(24, reqOf(i.summary).replace(/ HTTP\/1\.[01]$/, "").length)) : 10}
           left={web ? <RequestLine line={reqOf(i.summary)} /> : i.protocol === "smtp" ? <span className="font-mono text-body">{reqOf(i.summary)}</span> : i.protocol === "dns" ? <DnsName i={i} /> : <span className="text-label text-smoke">{i.summary}</span>}
           right={<>
             {self && <span className="flex-none font-sans" title="A self-test (the OOB box, or a source you marked as yours), not the target"><Chip grey>{self === "mine" ? "yours" : "this box"}</Chip></span>}
             {(web || i.protocol === "smtp") && stageShort(i) && <span className="min-w-0 truncate text-smoke" title={`What Colluder's edge did: ${stageOf(i)}. A redirect sent is not proof it was followed; a later hop is.`}>{stageShort(i)}</span>}
+            {/* the plant line's own fetch: what the payload in the header made the target do */}
+            {plant && !stageShort(i) && plantFetch(i, plant) && <span className="flex-none text-smoke" title={`This request fetched ${plant}, the path in the plant line, and Colluder's edge answered with the hosted file (it serves it at any path under the probe)`}>served hosted file</span>}
             {web && after && <span className="flex-none text-ash" title={`Same source as #${after.id}, ${after.ms} ms later: most likely the same firing`}>{after.ms < 1000 ? `+${after.ms} ms` : `+${(after.ms / 1000).toFixed(1)} s`} #{after.id}</span>}
             {web && uaOf(i.summary) && <span className="min-w-0 truncate text-ash @max-[760px]/probe:hidden" title={uaOf(i.summary)}>{uaShort(uaOf(i.summary))}</span>}
             {chatter && <span className="flex-none text-ash" title="A lookup of the bare payload id near this probe's hits: a resolver walking the name, or a client resolving the HTTPS host. Kept, never counted as new.">resolver chatter{inProbe ? "" : ` around ${chatter}`}</span>}
@@ -468,6 +554,17 @@ export function ProbePane() {
     return [...m.values()].sort(newestFirst);
   }, [s.sel, s.list, olderRows, chatterAll]);
   const steps = useMemo(() => dnsSteps(all), [all]);
+  // the hosted file's plant line: shown in the header, and its fetches named in the rows
+  const { plant, loading: plantLoading } = usePlant(s.sel && s.sel !== UNTAGGED ? s.probes.get(s.sel) : undefined);
+  // the column heads' height, so a day row sticks right under them (it changes with the text size)
+  const [headH, setHeadH] = useState(26);
+  const headObs = useRef<ResizeObserver | null>(null);
+  const theadRef = useCallback((el: HTMLTableSectionElement | null) => {
+    headObs.current?.disconnect();
+    if (!el) return;
+    headObs.current = new ResizeObserver(() => setHeadH(el.getBoundingClientRect().height));
+    headObs.current.observe(el);
+  }, []);
   const filtering = q.trim() !== "" || kinds.length > 0;
   // search and type filters run on the server, over every stored hit of this probe
   useEffect(() => {
@@ -493,6 +590,8 @@ export function ProbePane() {
       last = e.key;
       if (typingOrModal(e) || !s.sel) return;
       if (e.key === "a" && prev !== "b" && s.sel !== UNTAGGED) { e.preventDefault(); setTab(s.tab === "hits" ? "http" : "hits"); return; }
+      // x: clear the open probe's hits (after the same confirm as the button)
+      if (e.key === "x") { const n = s.sel === UNTAGGED ? s.untagged?.hits : s.probes.get(s.sel)?.hits; if (n) { e.preventDefault(); askClear(s.sel); } return; }
       if (e.key === "f" && (s.tab === "hits" || s.sel === UNTAGGED)) {
         const el = document.querySelector<HTMLInputElement>('section[aria-label^="Probe "] input[aria-label^="Search "]');
         if (el) { e.preventDefault(); el.focus(); el.select(); }
@@ -553,7 +652,7 @@ export function ProbePane() {
   if (p && s.tab !== "hits") {
     return (
       <section className={cn(wrap, "grid-rows-[auto_auto_minmax(0,1fr)]")} aria-label={`Probe ${s.sel}`}>
-        <Head s={s} />{tabs}<HttpRuleTab p={p} />
+        <Head s={s} plant={plant} plantLoading={plantLoading} />{tabs}<HttpRuleTab p={p} />
       </section>
     );
   }
@@ -567,7 +666,7 @@ export function ProbePane() {
     const own = p ?? s.untagged;
     return (
       <section className={cn(wrap, tabbed)} aria-label={`Probe ${s.sel}`}>
-        <Head s={s} />{tabs}
+        <Head s={s} plant={plant} plantLoading={plantLoading} />{tabs}
         <div id={p ? "probe-panel" : undefined} role={p ? "tabpanel" : undefined} aria-labelledby={p ? "probe-tab-hits" : undefined} className="max-w-[72ch] px-6 py-[18px] text-body leading-[1.1875rem] text-smoke">
           {!!own?.clearedCount && <p className="mb-2.5 flex flex-wrap items-center gap-x-2 text-bone">Cleared {plural(own.clearedCount, "hit")} at {dayOrTime(own.clearedAt)} {zoneName()}.<Button variant="quiet" size="sm" onClick={() => restoreProbe(p?.tag ?? null).catch((e) => toast((e as Error).message, true))}><RotateCcw />Restore them</Button></p>}
           {/* one sentence for the probe's actual state: retired and never-planted probes aren't "waiting" */}
@@ -619,25 +718,21 @@ export function ProbePane() {
   let stopGiven = selShown;
   const takeStop = () => { if (stopGiven) return false; stopGiven = true; return true; };
   const row = (i: Interaction, child?: boolean) => (
-    <HitRow key={i.id} stop={takeStop()} child={child} i={i} chatter={chatter.get(i.id)} inProbe={s.sel !== UNTAGGED} step={steps.get(i.id)} self={selfOf(i.remoteAddress)} after={after.get(i.id)} open={open} sel={i.id === hitId} arrived={i.id === s.arrived} onClick={() => selectHit(i.id === hitId ? null : i.id)} />
+    <HitRow key={i.id} stop={takeStop()} child={child} i={i} chatter={chatter.get(i.id)} inProbe={s.sel !== UNTAGGED} step={steps.get(i.id)} self={selfOf(i.remoteAddress)} after={after.get(i.id)} plant={plant?.path} open={open} sel={i.id === hitId} arrived={i.id === s.arrived} onClick={() => selectHit(i.id === hitId ? null : i.id)} />
   );
-  const rows: React.ReactNode[] = [];
+  // the rows by day, each day its own row group: the time cells keep HH:MM, so a day row heads each
+  // day ("Today · Tue, Dec 1 · 8 hits") whenever the hits shown aren't all from today, and sticks under
+  // the column heads while its day is in view, so a time never reads without its day
   const groups = groupHits(hits);
-  // a day divider wherever the day changes, when the hits shown span more than one day: the time
-  // cells keep HH:MM, and a probe that heard something days apart still reads by day
   const shownAt = (g: (typeof groups)[number]) => g.items[g.items.length - 1].timestamp;
   const days = new Set(groups.map((g) => dayKey(shownAt(g))));
-  let lastDay = "";
+  const dayRows = days.size > 1 || (days.size === 1 && ![...days].includes(dayKey(new Date().toISOString())));
+  const sections: { day: string; at: string; count: number; rows: React.ReactNode[] }[] = [];
+  let rows: React.ReactNode[] = [];
   for (const g of groups) {
     const day = dayKey(shownAt(g));
-    if (days.size > 1 && day !== lastDay) {
-      lastDay = day;
-      rows.push(
-        <tr key={`d${day}`}>
-          <th colSpan={5} scope="rowgroup" className="border-b border-rule-2 bg-soot-1 py-1 pr-2.5 pl-6 text-left text-label font-semibold tracking-[.03em] text-smoke max-[820px]:pl-3.5">{dayLabel(shownAt(g), true)}</th>
-        </tr>,
-      );
-    }
+    if (sections.at(-1)?.day !== day) { rows = []; sections.push({ day, at: shownAt(g), count: 0, rows }); }
+    sections.at(-1)!.count += g.items.length;
     if (g.kind === "one") { rows.push(row(g.items[0])); continue; }
     const items = g.items, first = items[items.length - 1], last = items[0];
     const exp = expanded.has(first.id);
@@ -710,34 +805,48 @@ export function ProbePane() {
   const ownCount = all.filter((i) => keyOf(i) === s.sel).length;
   return (
     <section className={cn(wrap, tabbed, hitId == null && (p ? "grid-rows-[auto_auto_minmax(0,1fr)]" : "grid-rows-[auto_minmax(0,1fr)]"))} aria-label={`Probe ${s.sel === UNTAGGED ? "No tag" : s.sel}`}>
-      <Head s={s} />{p && <PaneTabs s={s} p={p} />}
+      <Head s={s} plant={plant} plantLoading={plantLoading} />{p && <PaneTabs s={s} p={p} />}
       <div id={p ? "probe-panel" : undefined} role={p ? "tabpanel" : undefined} aria-labelledby={p ? "probe-tab-hits" : undefined} className="flex min-h-0 flex-col">
       {/* the filters belong to the hits: their own row inside the Hits panel, never in the tab strip, where
           they read as more tabs */}
       <div className="flex flex-none flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b border-rule py-2 pr-5 pl-6 max-[820px]:px-3.5">{filterBar}</div>
       <div ref={tableBox} style={hitId != null && hitsPx != null ? { maxHeight: hitsPx } : undefined}
         className={cn("min-h-0 overflow-auto max-[820px]:max-h-none", hitId != null && hitsPx == null && HITS_HEIGHT[hitsHeight])}>
-        <table className="w-full table-fixed border-collapse">
+        <table className="w-full table-fixed border-collapse" onKeyDown={(e) => {
+          // one tab stop for the table; arrows move between rows (j/k work anywhere), Home and End go
+          // to the ends, across days. Landing on a hit opens it; landing on a DNS burst only focuses it
+          // (Enter, → and ← open and fold it), so moving past a burst never expands it.
+          if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
+          const trs = [...e.currentTarget.querySelectorAll<HTMLTableRowElement>("tbody tr[tabindex]")];
+          const at = trs.indexOf(document.activeElement as HTMLTableRowElement);
+          const el = e.key === "Home" ? trs[0] : e.key === "End" ? trs.at(-1) : trs[at + (e.key === "ArrowDown" ? 1 : -1)];
+          if (at === -1 || !el || el === trs[at]) return;
+          e.preventDefault(); el.focus();
+          const id = Number(el.dataset.hit);
+          if (id) selectHit(id);
+        }}>
           <colgroup><col className="w-[116px] max-[820px]:w-[96px]" /><col className={twelveHour ? "w-[104px] max-[820px]:w-[72px]" : "w-[84px] max-[820px]:w-[56px]"} /><col className="w-[96px] max-[820px]:w-[76px]" /><col className="w-[148px] max-[820px]:w-auto" /><col className="max-[820px]:w-0" /></colgroup>
-          <thead>
+          <thead ref={theadRef}>
             <tr>{["#", `Time (${zoneName()})`, "Type", "Source", "Request"].map((t, i) => (
-              <th key={t} scope="col" className={cn("sticky top-0 z-[1] border-b border-rule bg-band px-2.5 py-[5px] text-left max-[820px]:px-1.5 text-label font-semibold tracking-[.03em] text-smoke [&:not(:last-child)]:border-r [&:not(:last-child)]:border-r-rule-2", i === 0 && "pl-6 max-[820px]:pl-3.5", i === 4 && "max-[820px]:hidden")}>{t}</th>
+              <th key={t} scope="col" className={cn("sticky top-0 z-[2] border-b border-rule bg-band px-2.5 py-[5px] text-left max-[820px]:px-1.5 text-label font-semibold tracking-[.03em] text-smoke [&:not(:last-child)]:border-r [&:not(:last-child)]:border-r-rule-2", i === 0 && "pl-6 max-[820px]:pl-3.5", i === 4 && "max-[820px]:hidden")}>{t}</th>
             ))}</tr>
           </thead>
-          <tbody onKeyDown={(e) => {
-            // one tab stop for the table; arrows move between rows (j/k work anywhere), Home and End go
-            // to the ends. Landing on a hit opens it; landing on a DNS burst only focuses it (Enter, → and ←
-            // open and fold it), so moving past a burst never expands it.
-            if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key)) return;
-            const trs = [...e.currentTarget.querySelectorAll<HTMLTableRowElement>("tr[tabindex]")];
-            const at = trs.indexOf(document.activeElement as HTMLTableRowElement);
-            const el = e.key === "Home" ? trs[0] : e.key === "End" ? trs.at(-1) : trs[at + (e.key === "ArrowDown" ? 1 : -1)];
-            if (at === -1 || !el || el === trs[at]) return;
-            e.preventDefault(); el.focus();
-            const id = Number(el.dataset.hit);
-            if (id) selectHit(id);
-          }}>
-            {rows}
+          {sections.map((sec) => (
+            <tbody key={sec.day}>
+              {dayRows && (
+                <tr>
+                  {/* a day is a different kind of boundary from the next hit: full Rule lines (drawn as
+                      inset shadows, which travel with a sticky cell), Body size, the day itself in Bone */}
+                  <th colSpan={5} scope="rowgroup" style={{ top: headH - 1 }}
+                    className="sticky z-[1] bg-band py-1.5 pr-2.5 pl-6 text-left text-body font-normal text-smoke shadow-[inset_0_1px_0_var(--rule),inset_0_-1px_0_var(--rule)] max-[820px]:pl-3.5">
+                    {(() => { const [d, ...rest] = dayLabel(sec.at, true).split(" · "); return <><span className="font-[650] text-bone">{d}</span>{rest.map((r) => ` · ${r}`).join("")} · {plural(sec.count, "hit")}</>; })()}
+                  </th>
+                </tr>
+              )}
+              {sec.rows}
+            </tbody>
+          ))}
+          <tbody>
             {(filtering ? results !== null : selfHidden > 0) && hits.length === 0 && (
               <tr><td colSpan={5} className="px-6 py-3 text-body text-ash">
                 {kinds.length && !q.trim() ? `No ${kinds.map((k) => (k === "web" ? "HTTP(S)" : k.toUpperCase())).join(" or ")} hits on this probe.` : "No stored hits match. Search covers names, request lines, raw requests and source IPs."}
@@ -805,26 +914,6 @@ function Splitter({ box, px, onChange }: { box: React.RefObject<HTMLDivElement |
 }
 
 // Clear one probe's hits (tag null: the hits with no tag). Soft, like a clear of everything.
-function ClearDialog({ tag, count, retired, open, onOpenChange }: { tag: string | null; count: number; retired?: boolean; open: boolean; onOpenChange: (v: boolean) => void }) {
-  const name = tag ?? "No tag";
-  return (
-    <AlertDialog open={open} onOpenChange={onOpenChange}>
-      <AlertDialogContent className="max-w-[460px] border-rule bg-soot-1">
-        <AlertDialogHeader>
-          <AlertDialogTitle>Clear {tag ? `${tag}'s` : "the"} {plural(count, "hit")}{tag ? "" : " with no tag"}?</AlertDialogTitle>
-          <AlertDialogDescription>
-            They're hidden so {tag ? "the probe" : "the view"} starts clean, not deleted: Restore brings them back. {tag ? `${name} stays ${retired ? "retired" : "armed"}, and new hits show up as usual.` : "New hits with no tag show up as usual."}
-          </AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel asChild><Button variant="quiet">Keep them</Button></AlertDialogCancel>
-          <AlertDialogAction asChild><Button onClick={() => clearProbe(tag).catch((e) => toast((e as Error).message, true))}><Eraser />Clear {plural(count, "hit")}</Button></AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  );
-}
-
 function RestoreLink({ tag, count, at }: { tag: string | null; count: number; at: string }) {
   return (
     <span>

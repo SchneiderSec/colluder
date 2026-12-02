@@ -35,11 +35,11 @@ export function Rail({ view }: { view: string }) {
   const unread = totalUnread(s);
   const Item = ({ v, label, Icon, badge }: { v: string; label: string; Icon: LucideIcon; badge?: number }) => (
     <a href={`#${v}`} aria-current={view === v ? "page" : undefined}
-      className={cn("relative flex w-[70px] flex-none flex-col items-center gap-[5px] rounded py-[9px] pb-2 text-center text-label leading-3 font-[550] border border-transparent text-smoke no-underline hover:bg-soot hover:text-bone max-[820px]:min-h-11 max-[820px]:w-auto max-[820px]:min-w-11 max-[820px]:justify-center max-[820px]:px-2.5 max-[820px]:py-1.5",
-        view === v && "border-rule bg-soot text-bone")}>
+      className={cn("relative flex w-[70px] flex-none flex-col items-center gap-[5px] rounded py-[9px] pb-2 text-center text-label leading-3 font-[550] border border-transparent text-smoke no-underline hover:text-bone max-[820px]:min-h-11 max-[820px]:w-auto max-[820px]:min-w-11 max-[820px]:justify-center max-[820px]:px-2.5 max-[820px]:py-1.5",
+        view === v ? "border-rule bg-soot text-bone" : "hover:bg-bay-hover")}>
       <Icon className="size-[19px]" strokeWidth={1.5} />
       <span className="max-[820px]:sr-only">{label}</span>
-      {!!badge && <span className="absolute top-[5px] left-[42px] h-[15px] min-w-4 rounded-lg bg-amber px-1 text-label leading-[0.9375rem] font-bold text-soot max-[820px]:left-auto max-[820px]:right-0" aria-label={`${badge} unread`}>{badge > 99 ? "99+" : badge}</span>}
+      {!!badge && <span className="absolute top-[5px] left-[42px] h-[15px] min-w-4 rounded-lg bg-amber px-1 text-label leading-[0.9375rem] font-bold text-soot max-[820px]:left-auto max-[820px]:right-0"><span aria-hidden="true">{badge > 99 ? "99+" : badge}</span><span className="sr-only">, {badge} unread</span></span>}
     </a>
   );
   return (

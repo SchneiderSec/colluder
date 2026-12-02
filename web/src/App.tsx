@@ -5,7 +5,7 @@ import { UNTAGGED } from "@/lib/types";
 import { Rail, StatusBar, Banners } from "@/components/Shell";
 import { Composer } from "@/components/Composer";
 import { ProbeList } from "@/components/ProbeList";
-import { ProbeTabs, plantNew, tabId, useListFolded } from "@/components/ProbeTabs";
+import { ClearConfirm, ProbeTabs, plantNew, tabId, useListFolded } from "@/components/ProbeTabs";
 import { ProbePane } from "@/components/ProbePane";
 import { Settings } from "@/components/Pages";
 import { PayloadKit } from "@/components/PayloadKit";
@@ -120,6 +120,7 @@ export default function App() {
         <StatusBar />
       </div>
       <Toaster />
+      <ClearConfirm />
       <ShortcutSheet view={route.view} />
       <div ref={favSrc} hidden aria-hidden="true"><MarkSvg size={64} badge={!!unread} /></div>
     </TooltipProvider>
