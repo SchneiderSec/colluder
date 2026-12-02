@@ -7,6 +7,7 @@ import { dayOrTime, isoMs, plural } from "@/lib/format";
 import { copy, toast } from "@/lib/toast";
 import { variants } from "@/lib/raw";
 import { Button } from "@/components/ui/button";
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ContextMenu, ContextMenuContent, ContextMenuItem, ContextMenuSeparator, ContextMenuShortcut, ContextMenuTrigger } from "@/components/ui/context-menu";
 import { HoverCard, HoverCardContent, HoverCardTrigger } from "@/components/ui/hover-card";
@@ -436,6 +437,35 @@ export function quickClear(k: string) {
     (r) => toast(`Cleared ${plural(r.cleared, "hit")} on ${name}`, false, { label: "Undo", run: () => restoreProbe(tag).then((x) => toast(`Brought back ${plural(x.restored, "hit")} on ${name}`), fail) }),
     fail);
 }
+// Every way to clear (the header button, x, the right-click menu) asks first: a stray click must not
+// empty a probe, even though Undo and Restore can bring the hits back. One dialog, mounted once (App).
+let clearAsk: string | null = null;
+const clearSubs = new Set<() => void>();
+export function askClear(k: string) { clearAsk = k; clearSubs.forEach((f) => f()); }
+const closeAsk = () => { clearAsk = null; clearSubs.forEach((f) => f()); };
+export function ClearConfirm() {
+  const k = useSyncExternalStore((f) => { clearSubs.add(f); return () => { clearSubs.delete(f); }; }, () => clearAsk);
+  const s = useApp((x) => x);
+  const p = k && k !== UNTAGGED ? s.probes.get(k) : undefined;
+  const count = k === UNTAGGED ? s.untagged?.hits ?? 0 : p?.hits ?? 0;
+  const name = k ? label(k) : "";
+  return (
+    <AlertDialog open={!!k} onOpenChange={(v) => { if (!v) closeAsk(); }}>
+      <AlertDialogContent className="max-w-[460px] border-rule bg-soot-1">
+        <AlertDialogHeader>
+          <AlertDialogTitle>Clear {k === UNTAGGED ? `the ${plural(count, "hit")} with no tag` : `${name}'s ${plural(count, "hit")}`}?</AlertDialogTitle>
+          <AlertDialogDescription>
+            They're hidden so {k === UNTAGGED ? "the view" : "the probe"} starts clean, not deleted: Undo in the message, or Restore later, brings them back. {k === UNTAGGED ? "New hits with no tag show up as usual." : `${name} stays ${p?.retiredAt ? "retired" : "armed"}, and new hits show up as usual.`}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel asChild><Button variant="quiet">Keep them</Button></AlertDialogCancel>
+          <AlertDialogAction asChild><Button onClick={() => { if (k) quickClear(k); closeAsk(); }}><Eraser />Clear {plural(count, "hit")}</Button></AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
 // Retire: out of the active list, its tab closed, and its HTTP answer back to the default reply so a
 // forgotten redirect, hosted file or DTD stops answering whoever finds the payload later. Undo puts
 // all three back. Several at once (Retire all silent) works the same way, with one Undo.
@@ -479,6 +509,18 @@ export async function retireMany(ks: string[], what?: string) {
   });
 }
 export const quickRetire = (k: string) => retireMany([k]);
+
+// Shift held, for the tab's ×: with Shift it retires the probe instead of only closing the tab, and
+// shows it (the archive icon) before you click
+let shiftHeld = false;
+const shiftSubs = new Set<() => void>();
+const setShift = (v: boolean) => { if (shiftHeld !== v) { shiftHeld = v; shiftSubs.forEach((f) => f()); } };
+if (typeof window !== "undefined") {
+  addEventListener("keydown", (e) => setShift(e.shiftKey));
+  addEventListener("keyup", (e) => setShift(e.shiftKey));
+  addEventListener("blur", () => setShift(false));
+}
+const useShift = () => useSyncExternalStore((f) => { shiftSubs.add(f); return () => { shiftSubs.delete(f); }; }, () => shiftHeld);
 // Retired probes whose HTTP rule is still served: the edge answers whoever finds their payloads.
 // what a probe answers HTTP with, in words ("hosted file", "redirect", the preset's name)
 export const answerWords = (p: Probe) => (p.httpRule ? (p.httpRule.mode === "preset" ? techniqueLabel(p.technique) ?? "preset" : MODE_WORDS[p.httpRule.mode] ?? p.httpRule.mode).toLowerCase() : null);
@@ -516,7 +558,7 @@ export function ProbeActions({ s, k, extra, children }: { s: AppState; k: string
         {p && <ContextMenuItem onSelect={() => fetchReport(k).then((md) => copy(md, `${k} report`), (e) => toast((e as Error).message, true))}><FileText />Copy report</ContextMenuItem>}
         {p?.registered && <ContextMenuItem onSelect={() => void cloneProbe(k)}><CopyPlus />Clone probe…</ContextMenuItem>}
         {(!!hits || (p?.registered && k !== UNTAGGED)) && <ContextMenuSeparator />}
-        {!!hits && <ContextMenuItem onSelect={() => quickClear(k)}><Eraser />Clear {plural(hits, "hit")}</ContextMenuItem>}
+        {!!hits && <ContextMenuItem onSelect={() => askClear(k)}><Eraser />Clear {plural(hits, "hit")}…</ContextMenuItem>}
         {p?.registered && k !== UNTAGGED && (p.retiredAt
           ? <>{p.httpRule && <ContextMenuItem onSelect={() => stopAnswering([k])}><CircleStop />Stop answering HTTP</ContextMenuItem>}<ContextMenuItem onSelect={() => quickRestore(k)}><ArchiveRestore />Restore (arm again)</ContextMenuItem></>
           : <ContextMenuItem onSelect={() => quickRetire(k)}><Archive />Retire</ContextMenuItem>)}
@@ -534,13 +576,23 @@ function Tab({ s, k, i, focus, last }: { s: AppState; k: string; i: number; focu
   const unread = unreadFor(s, k);
   const pinned = pins.includes(k);
   const stray = k === UNTAGGED || !p?.registered;
+  const canRetire = !stray && !p?.retiredAt;
+  const shift = useShift();
   const quiet = !p || !!p.retiredAt;
   const look = stray ? STRAY_LOOK : lookOf(crewOf(s.probes), k);
   const alias = names[k] || null;
   const tag = k === UNTAGGED ? "No tag" : k;
   const ref = useRef<HTMLButtonElement>(null);
   const [drop, setDrop] = useState<"before" | "after" | null>(null);
-  useEffect(() => { if (sel) ref.current?.scrollIntoView({ block: "nearest", inline: "nearest" }); }, [sel]);
+  // bring the open tab into view along the strip only (scrollIntoView also nudged the strip, and the
+  // page on a phone, vertically)
+  useEffect(() => {
+    const el = box.current, strip = el?.parentElement?.closest<HTMLElement>("[role=tablist]");
+    if (!sel || !el || !strip) return;
+    const r = el.getBoundingClientRect(), b = strip.getBoundingClientRect();
+    if (r.left < b.left) strip.scrollLeft -= b.left - r.left;
+    else if (r.right > b.right) strip.scrollLeft += r.right - b.right;
+  }, [sel]);
   // a tab squeezed by a full strip drops its marks and says "3" for "3 new" (the name keeps the room)
   const box = useRef<HTMLDivElement>(null);
   const [narrow, setNarrow] = useState(false);
@@ -573,9 +625,18 @@ function Tab({ s, k, i, focus, last }: { s: AppState; k: string; i: number; focu
         onDragLeave={() => setDrop(null)}
         onDragEnd={() => showCard(null)}
         onDrop={(e) => { e.preventDefault(); showCard(null); const from = e.dataTransfer.getData("text/x-colluder-tab"); if (from) moveTab(from, k, drop === "after"); setDrop(null); }}
-        role="presentation"
-        className={cn("group relative flex h-9 max-w-[240px] min-w-[104px] flex-[0_1_auto] items-center rounded-t-[5px] border border-b-0",
-          sel ? "z-10 -mb-px h-[calc(2.25rem+1px)] border-rule bg-soot" : "border-rule hover:bg-hover", s.lit === k && !sel && "animate-lit")}>
+        role="presentation" data-sel={sel || undefined}
+        // Tabs read as tabs by shape, not outlines: each is a rounded-top fill standing on the pane's top
+        // edge. Background tabs are a soft step lighter than the bay with a Rule 2 hairline (it melts into
+        // the fill in light themes and gives the shape in dark ones, where bay and strip sit close), 32px
+        // tall; the open tab is the strip itself, taller, edged in Rule, and runs 1px over the pane's
+        // edge so the two read as one object. Hover lifts a background tab's fill one more step. One width
+        // for the others (they shrink together when the strip is full); the open tab never shrinks, and
+        // grows to fit its name.
+        className={cn("group relative flex w-[200px] min-w-[104px] items-center rounded-t-md",
+          sel ? "z-10 -mb-px h-[calc(2.25rem+1px)] w-auto max-w-[260px] min-w-[200px] flex-none border border-b-0 border-rule bg-soot"
+            : "h-8 border border-b-0 border-rule-2 bg-tab hover:bg-tab-hover",
+          s.lit === k && !sel && "animate-lit")}>
         {/* where a dragged tab will land */}
         {drop && <span aria-hidden="true" className={cn("absolute top-1 bottom-1 w-0.5 rounded-full bg-bone", drop === "before" ? "-left-[2px]" : "-right-[2px]")} />}
         {renaming ? (
@@ -584,24 +645,33 @@ function Tab({ s, k, i, focus, last }: { s: AppState; k: string; i: number; focu
           </div>
         ) : (
           <button ref={ref} type="button" role="tab" id={tabId(k)} aria-controls="probe-view" aria-selected={sel} tabIndex={focus ? 0 : -1} data-tab={k} aria-label={label}
-            aria-keyshortcuts={i < 8 ? String(i + 1) : last ? "9" : undefined}
+            aria-keyshortcuts={[i < 8 ? String(i + 1) : last ? "9" : "", pinned ? "" : "Delete"].filter(Boolean).join(" ") || undefined}
             onClick={() => select(k)} onDoubleClick={(e) => { e.preventDefault(); setEditing(k); }}
             onAuxClick={(e) => { if (e.button === 1) { e.preventDefault(); if (!pinned) closeTab(k); } }}
-            className={cn("flex h-full min-w-0 cursor-pointer items-center gap-2 pl-2.5 text-left outline-offset-[-2px]", pinned ? "pr-3" : "pr-7")}>
+            className={cn("relative flex h-full min-w-0 flex-1 cursor-pointer items-center gap-2 pl-2.5 text-left outline-offset-[-2px]", sel && !pinned ? "pr-7" : "pr-2.5")}>
             <CardOnCrew s={s} k={k} hint="Double-click the tab to rename · right-click for more">
               <CrewMark size={18} {...look} state={quiet || stray ? "doze" : "wink"} unread={!!unread} className={cn(quiet && "opacity-70")} />
             </CardOnCrew>
             {!narrow && <ProbeMarks s={s} k={k} />}
-            <span className={cn("truncate text-body", alias || k === UNTAGGED ? "font-sans font-medium" : "font-mono", sel ? "text-bone" : quiet ? "text-ash" : "text-smoke group-hover:text-bone", sel && !alias && "font-[550]")}>
+            <span className={cn("truncate text-body", alias || k === UNTAGGED ? "font-sans font-medium" : "font-mono", sel ? "text-bone" : quiet ? "text-ash" : "text-smoke group-hover:text-bone")}>
               {alias ?? (k === UNTAGGED ? tag : <Ultra text={k} />)}
             </span>
             {!!unread && <span className="flex-none"><Chip>{unread}{!narrow && " new"}</Chip></span>}
           </button>
         )}
         {!pinned && !renaming && (
-          <button type="button" aria-label={`Close ${alias ?? tag}`} title="Close tab" onClick={() => closeTab(k)} tabIndex={-1}
-            className={cn("absolute right-1.5 grid size-5 place-items-center rounded-[3px] text-ash hover:bg-hover hover:text-bone", !sel && "opacity-0 group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100")}>
-            <X className="size-3" strokeWidth={1.75} />
+          // × closes the tab only (the probe keeps listening, and the message says so, with Retire);
+          // Shift+click retires the probe and closes its tab, with Undo
+          <button type="button" aria-label={`Close ${alias ?? tag}`} tabIndex={-1}
+            title={canRetire ? "Close tab (keeps listening) · Shift+click to retire the probe" : "Close tab"}
+            onClick={(e) => {
+              if (canRetire && e.shiftKey) { void quickRetire(k); return; }
+              closeTab(k);
+              if (canRetire) toast(`Closed ${alias ?? tag}'s tab · still armed and listening`, false, { label: "Retire", run: () => void quickRetire(k) });
+            }}
+            className={cn("absolute right-1.5 z-[1] grid size-5 place-items-center rounded-[3px] text-ash hover:text-bone",
+              sel ? "hover:bg-hover" : "bg-tab-hover opacity-0 shadow-[-12px_0_8px_-2px_var(--color-tab-hover)] group-hover:opacity-100 focus-visible:opacity-100 hover:bg-soot [@media(hover:none)]:opacity-100")}>
+            {canRetire && shift ? <Archive className="size-3" strokeWidth={1.75} aria-hidden="true" /> : <X className="size-3" strokeWidth={1.75} />}
           </button>
         )}
       </div>
@@ -740,6 +810,7 @@ export function ProbeTabs() {
 
   // tabs that don't fit (the strip scrolls only once every tab is at its narrowest)
   const [clipped, setClipped] = useState<string[]>([]);
+  const [edges, setEdges] = useState({ left: false, right: false });
   useEffect(() => {
     const strip = stripRef.current;
     if (!strip) return;
@@ -747,6 +818,8 @@ export function ProbeTabs() {
       const r = strip.getBoundingClientRect();
       const out = [...strip.querySelectorAll<HTMLElement>("[data-tab]")].filter((el) => { const b = el.getBoundingClientRect(); return b.left < r.left - 1 || b.right > r.right + 1; }).map((el) => el.dataset.tab!);
       setClipped((prev) => (prev.join("|") === out.join("|") ? prev : out));
+      const left = strip.scrollLeft > 1, right = strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 1;
+      setEdges((e) => (e.left === left && e.right === right ? e : { left, right }));
     };
     measure();
     const ro = new ResizeObserver(measure);
@@ -795,16 +868,23 @@ export function ProbeTabs() {
         <PopoverTrigger asChild>
           <Button variant="ghost" size="sm" className="mb-1 flex-none gap-1.5 px-2 text-smoke"
             aria-label={`All probes: ${listed}${news ? `, ${news} new out of view` : ""}`} title="All probes (o or /)">
-            <List /><span className="text-body text-bone">{listed}</span>{news > 0 && <Chip>{news} new</Chip>}
+            <List /><span className="text-body">All<span className="max-[1100px]:hidden"> probes</span></span><span className="text-body text-bone">{listed}</span>{news > 0 && <Chip>{news} new</Chip>}
           </Button>
         </PopoverTrigger>
         <PopoverContent align="start" sideOffset={4} className="w-[400px] p-0" onCloseAutoFocus={(e) => { e.preventDefault(); document.querySelector<HTMLElement>(`[data-tab="${CSS.escape(getState().sel ?? "")}"]`)?.focus(); }}>
           <Switcher s={s} onPick={() => setSwitcher(false)} />
         </PopoverContent>
       </Popover>
-      <div ref={stripRef} role="tablist" aria-label="Open probes" onKeyDown={onKey} className="flex min-w-0 items-end gap-0.5 overflow-x-auto overflow-y-hidden [scrollbar-width:none]">
+      {/* pb-px/-mb-px: the open tab reaches 1px past the strip to cover the pane's top edge; without the
+          room the strip clipped it and scrolled 1px, cutting every top edge */}
+      <div ref={stripRef} role="tablist" aria-label="Open probes" onKeyDown={onKey}
+        style={edges.left || edges.right ? { maskImage: `linear-gradient(to right, ${edges.left ? "transparent, #000 24px" : "#000"}, ${edges.right ? "#000 calc(100% - 24px), transparent" : "#000"})` } : undefined}
+        className="relative z-10 -mb-px flex min-w-0 items-end gap-1 overflow-x-auto overflow-y-hidden pb-px [scrollbar-width:none]">
         {open.map((k, i) => <Tab key={k} s={s} k={k} i={i} focus={k === focusKey} last={i === open.length - 1} />)}
       </div>
+      {clipped.length > 0 && (
+        <Button variant="ghost" size="sm" className="mb-1 flex-none px-1.5 text-label text-smoke" title={`Out of view: ${clipped.map(label).join(", ")}. Opens All probes.`} aria-label={`${clipped.length} more open ${clipped.length === 1 ? "tab" : "tabs"} out of view`} onClick={() => setSwitcher(true)}>+{clipped.length}</Button>
+      )}
       <Button variant="ghost" size="icon-sm" className="mb-1 flex-none text-smoke" aria-label="Plant a new probe" title="Plant a new probe (p)" data-plant-new onClick={plantNew}><Plus /></Button>
       <div role="status" aria-live="polite" className="sr-only">{said}</div>
     </div>

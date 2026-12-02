@@ -94,7 +94,7 @@
    read on white, and amber deepens to an ochre so it still reads as text. */
 :root[data-theme="light"], [data-theme-preview="light"] {
   --rb-1: #b3261e; --rb-2: #9b4400; --rb-3: #725a00; --rb-4: #1a6c33; --rb-5: #1e5bb7; --rb-6: #5b45c9; --rb-7: #9e2c8d;
-  --bay: #d7dade; --soot: #ffffff; --soot-1: #fbfbfc; --soot-2: #e6ebf1; --well: #f5f6f8; --band: #f5f6f8;
+  --bay: #dfe2e6; --soot: #ffffff; --soot-1: #fbfbfc; --soot-2: #e6ebf1; --well: #f5f6f8; --band: #f5f6f8;
   --rule: #b9bfc7; --rule-2: #e1e4e8;
   --bone: #16181b; --bone-glow: #3a3e44; --smoke: #454a52; --ash: #555b64; --amber: #7f4f00; --fur: #7a7064; --bad: #9e321e;
   --ink-dns: #7044be; --ink-http: #9f4309; --ink-https: #265bb9; --ink-smtp: #0e6d43; --ink-other: #555b64;
@@ -264,6 +264,13 @@
   --color-other: var(--ink-other);
   --color-bone-glow: var(--bone-glow);
   --color-hover: var(--hover);
+  /* hover on the bay (rail items, background probe tabs): half a step toward the strip, so it never
+     reads as the current item, which is the strip itself */
+  --color-bay-hover: color-mix(in oklab, var(--bay) 50%, var(--soot));
+  /* a background probe tab: a soft step up from the bay toward the strip, and one more on hover; the
+     open tab is the strip itself (with its Rule edge), so the three never read alike */
+  --color-tab: color-mix(in oklab, var(--bay) 55%, var(--soot));
+  --color-tab-hover: color-mix(in oklab, var(--bay) 25%, var(--soot));
   --color-claude: var(--claude);
   --color-child: var(--child);
   --color-mark: var(--mark);
@@ -304,6 +311,9 @@
   --animate-blink: blink 2.4s infinite;
   --animate-pop: pop 0.5s cubic-bezier(0.16, 1, 0.3, 1);
   --animate-lit: lit 1.4s cubic-bezier(0.16, 1, 0.3, 1);
+  /* a placeholder that is still loading: a slow breath, never a sweep (motion settings stop it) */
+  --animate-skeleton: skeleton 1.6s ease-in-out infinite;
+  @keyframes skeleton { 50% { opacity: 0.45; } }
   @keyframes blink { 0%, 86%, 100% { transform: scaleY(1); } 92% { transform: scaleY(0.08); } }
   @keyframes pop { from { transform: scale(0.55); } to { transform: scale(1); } }
   @keyframes lit { from { background-color: var(--lit-flash); } }

@@ -18,8 +18,10 @@ export const SHORTCUTS: ShortcutGroup[] = [
     [["Shift+T"], "Reopen the last closed tab"],
     [["F2"], "Rename the open probe, in its header"],
     [["a"], "Switch between Hits and Answer"],
+    [["x"], "Clear the open probe's hits (asks first; Undo and Restore bring them back)"],
     [["←", "→"], "Move along the tab strip (when a tab has focus); Home and End go to the ends"],
     [["Delete"], "Close the focused tab"],
+    [["Shift+click ×"], "Retire the probe and close its tab (Undo in the message); a plain × only closes the tab"],
   ] },
   { title: "Hits", views: ["probes"], keys: [
     [["j", "k"], "Next / previous hit"],
